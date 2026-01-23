@@ -65,9 +65,13 @@ class LineService:
         shops = result.scalars().all()
         
         for shop in shops:
-            if shop.line_config and shop.line_config.get("botBasicId") == destination:
+            if not shop.line_config:
+                continue 
+            # ✅ แก้ไขตรงนี้: เช็คทั้ง "botBasicId" และ "lineUserId" เพื่อความชัวร์
+            config_id = shop.line_config.get("botBasicId") or shop.line_config.get("lineUserId")
+            
+            if config_id == destination:
                 return shop
-        
         return None
     
     def validate_signature(
