@@ -22,6 +22,7 @@ class Shop(SQLModel, table=True):
     name: str
     tier: str = Field(default="free")  # free, pro, enterprise
     line_config: Optional[Dict[str, Any]] = Field(default=None, sa_column=Column(JSON))
+    business_profile: Optional[Dict[str, Any]] = Field(default=None, sa_column=Column(JSON))
     ai_settings: Optional[Dict[str, Any]] = Field(default=None, sa_column=Column(JSON))
     created_at: datetime = Field(default_factory=datetime.utcnow)
     updated_at: datetime = Field(default_factory=datetime.utcnow)
@@ -65,6 +66,21 @@ class ChatEvent(SQLModel, table=True):
     timestamp: datetime = Field(default_factory=datetime.utcnow, index=True)
 
 
+class OnboardingSession(SQLModel, table=True):
+    """Onboarding/intake session for collecting Zone1/Zone2 data."""
+    __tablename__ = "onboarding_sessions"
+
+    session_id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
+    shop_id: str = Field(foreign_key="shops.shop_id", index=True)
+    line_user_id: str = Field(index=True)
+    status: str = Field(default="zone1_collecting")  # zone1_collecting | awaiting_confirm | zone2_collecting | completed
+    zone: int = Field(default=1)  # 1 or 2
+    current_step: int = Field(default=1)
+    collected_data: Dict[str, Any] = Field(default={}, sa_column=Column(JSON))
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
 class Order(SQLModel, table=True):
     """Order tracking (read-only for Server A)."""
     __tablename__ = "orders"
@@ -105,4 +121,42 @@ class ShopKnowledge(SQLModel, table=True):
     type: str  # 'faq', 'policy', 'guide', etc.
     content: str
     embedding: Optional[List[float]] = Field(default=None, sa_column=Column(Vector(768)))
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class ShopMember(SQLModel, table=True):
+    """Shop members for multi-user access (owner/staff)."""
+    __tablename__ = "shop_members"
+
+    member_id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
+    shop_id: str = Field(foreign_key="shops.shop_id", index=True)
+    user_id: str = Field(index=True)
+    role: str = Field(default="staff")  # owner | staff
+    auth_provider: str = Field(default="firebase")  # firebase | line
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class AIActionDraft(SQLModel, table=True):
+    """Draft actions awaiting user confirmation."""
+    __tablename__ = "ai_action_drafts"
+
+    draft_id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
+    shop_id: str = Field(foreign_key="shops.shop_id", index=True)
+    user_id: str = Field(index=True)
+    action_type: str
+    payload: Dict[str, Any] = Field(default={}, sa_column=Column(JSON))
+    expires_at: datetime
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class AIActionLog(SQLModel, table=True):
+    """Audit log for AI write actions."""
+    __tablename__ = "ai_action_logs"
+
+    action_id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
+    shop_id: str = Field(foreign_key="shops.shop_id", index=True)
+    user_id: str = Field(index=True)
+    action_type: str
+    status: str  # draft | confirmed | rejected | failed
+    payload: Dict[str, Any] = Field(default={}, sa_column=Column(JSON))
     created_at: datetime = Field(default_factory=datetime.utcnow)

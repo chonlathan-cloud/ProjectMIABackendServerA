@@ -75,12 +75,12 @@ class VectorSearchService:
                 stock,
                 description_text,
                 attributes,
-                1 - (embedding <=> :query_embedding::vector) as similarity
+                1 - (embedding <=> CAST(:query_embedding AS vector)) as similarity
             FROM products
             WHERE shop_id = :shop_id
                 AND is_active = true
                 AND embedding IS NOT NULL
-            ORDER BY embedding <=> :query_embedding::vector
+            ORDER BY embedding <=> CAST(:query_embedding AS vector)
             LIMIT :limit
         """)
         
@@ -146,11 +146,11 @@ class VectorSearchService:
                 doc_id,
                 type,
                 content,
-                1 - (embedding <=> :query_embedding::vector) as similarity
+                1 - (embedding <=> CAST(:query_embedding AS vector)) as similarity
             FROM shop_knowledge
             WHERE shop_id = :shop_id
                 AND embedding IS NOT NULL
-            ORDER BY embedding <=> :query_embedding::vector
+            ORDER BY embedding <=> CAST(:query_embedding AS vector)
             LIMIT :limit
         """)
         

@@ -3,6 +3,8 @@ AI handler for RAG-powered chat responses using Vertex AI Gemini.
 Constructs prompts with context and generates natural Thai responses.
 """
 from typing import List, Dict, Any, Optional
+import json
+import re
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 import vertexai
@@ -125,6 +127,7 @@ class AIHandler:
 
 คำแนะนำ:
 - ตอบเป็นภาษาไทยที่เป็นธรรมชาติและเป็นมิตร
+- ใช้น้ำเสียงสุภาพมาก กระชับเหมือนผู้ช่วยร้าน
 - ใช้ข้อมูลจากบริบทที่ให้มาในการตอบ
 - ถ้าลูกค้าสนใจซื้อสินค้า ให้แนะนำและอธิบายรายละเอียด
 - ถ้าไม่มีข้อมูลที่เกี่ยวข้อง ให้บอกว่าจะสอบถามเจ้าของร้านให้
@@ -213,6 +216,220 @@ class AIHandler:
             )
             # Fallback response
             return "ขออภัยค่ะ ขณะนี้ระบบมีปัญหาชั่วคราว กรุณาลองใหม่อีกครั้งหรือติดต่อเจ้าของร้านโดยตรงค่ะ"
+
+    async def generate_shop_reply(
+        self,
+        session: AsyncSession,
+        shop: Shop,
+        user_message: str
+    ) -> str:
+        """
+        Generate AI reply using RAG context without customer-specific history.
+        """
+        try:
+            rag_context = await self.vector_service.get_rag_context(
+                session,
+                shop.shop_id,
+                user_message
+            )
+            prompt = self.construct_prompt(
+                shop.name,
+                user_message,
+                rag_context,
+                chat_history=[]
+            )
+            response = self.model.generate_content(prompt)
+            reply_text = response.text.strip()
+            return reply_text
+        except Exception as e:
+            log_with_context(
+                logger,
+                "error",
+                f"Failed to generate shop reply: {str(e)}",
+                shop_id=shop.shop_id,
+                error=str(e)
+            )
+            return "ขออภัยค่ะ ระบบไม่สามารถตอบได้ในขณะนี้ค่ะ"
+
+    async def extract_ai_action(self, user_message: str) -> Dict[str, Any]:
+        """
+        Extract action intent for AI Chat UI.
+        Supported intents: create_product, remove_product, sales_today, unknown
+        """
+        prompt = f"""
+คุณคือผู้ช่วยวิเคราะห์ intent สำหรับคำสั่งร้านค้า
+ให้ตอบเป็น JSON เท่านั้น
+
+ข้อความผู้ใช้:
+{user_message}
+
+รูปแบบผลลัพธ์:
+{{
+  "intent": "create_product" | "remove_product" | "sales_today" | "unknown",
+  "product_name": string | null,
+  "product_price": number | null
+}}
+
+กติกา:
+- ถ้าเป็นการเพิ่มสินค้า/บริการ ให้ intent = create_product
+- ถ้าเป็นการลด/ลบสินค้า ให้ intent = remove_product
+- ถ้าเป็นการถามยอดขายวันนี้ ให้ intent = sales_today
+- ถ้าไม่แน่ใจให้ unknown
+- ดึงราคาเป็นตัวเลข ถ้าไม่มีให้ null
+"""
+        try:
+            response = self.model.generate_content(prompt)
+            raw_text = (response.text or "").strip()
+            data = self._extract_json_object(raw_text) or {}
+            return data if isinstance(data, dict) else {}
+        except Exception as e:
+            log_with_context(
+                logger,
+                "error",
+                f"Failed to extract AI action: {str(e)}",
+                error=str(e)
+            )
+            return {}
+
+    def _extract_json_object(self, text: str) -> Optional[Dict[str, Any]]:
+        if not text:
+            return None
+        match = re.search(r"\{.*\}", text, re.DOTALL)
+        if not match:
+            return None
+        try:
+            return json.loads(match.group(0))
+        except json.JSONDecodeError:
+            return None
+
+    async def extract_onboarding_fields(
+        self,
+        collected: Dict[str, Any],
+        user_message: str
+    ) -> Dict[str, Any]:
+        """
+        Extract onboarding fields from a free-form user message.
+        Returns a dict with possible keys:
+        full_name, contact_phone, promptpay_id, shop_name, product_name, product_price, product_description
+        """
+        try:
+            prompt = f"""
+คุณคือผู้ช่วยสำหรับสกัดข้อมูล onboarding จากข้อความของผู้ใช้
+ให้ดึงข้อมูลเฉพาะที่ผู้ใช้ระบุอย่างชัดเจนเท่านั้น (ห้ามเดา)
+ถ้าไม่มี ให้ใช้ null
+
+ข้อมูลที่มีอยู่แล้ว (ถ้ามี):
+{json.dumps(collected or {}, ensure_ascii=False)}
+
+ข้อความผู้ใช้:
+{user_message}
+
+ให้ตอบเป็น JSON เท่านั้น รูปแบบนี้:
+{{
+  "full_name": string|null,
+  "contact_phone": string|null,
+  "promptpay_id": string|null,
+  "shop_name": string|null,
+  "product_name": string|null,
+  "product_price": number|null,
+  "product_description": string|null
+}}
+
+กติกา:
+- เบอร์โทร/พร้อมเพลย์ ให้ส่งเฉพาะตัวเลข (ไม่ต้องมีขีดหรือเว้นวรรค)
+- ถ้าผู้ใช้บอกว่า "ใช้เบอร์เดิม" ให้ใช้ contact_phone ถ้ามี
+"""
+            response = self.model.generate_content(prompt)
+            raw_text = (response.text or "").strip()
+            data = self._extract_json_object(raw_text) or {}
+
+            if data.get("promptpay_id") in (None, "null") and "เบอร์เดิม" in user_message:
+                contact_phone = collected.get("contact_phone")
+                if contact_phone:
+                    data["promptpay_id"] = contact_phone
+
+            return data if isinstance(data, dict) else {}
+        except Exception as e:
+            log_with_context(
+                logger,
+                "error",
+                f"Failed to extract onboarding fields: {str(e)}",
+                error=str(e)
+            )
+            return {}
+
+    async def generate_onboarding_question(
+        self,
+        zone: int,
+        target_field: str,
+        collected: Dict[str, Any],
+        last_user_message: Optional[str] = None
+    ) -> str:
+        """
+        Generate a single, clear Thai question to collect the target field.
+        """
+        field_descriptions = {
+            "full_name": "ชื่อ-นามสกุลจริง",
+            "contact_phone": "เบอร์มือถือสำหรับติดต่อ",
+            "promptpay_id": "หมายเลขพร้อมเพลย์ (เบอร์โทรหรือเลขบัตรประชาชน)",
+            "shop_name": "ชื่อร้านค้า",
+            "first_product": "สินค้าแรก (ชื่อสินค้าและราคา)",
+            "first_product_images": "รูปภาพสินค้าแรก",
+            "product_details": "รายละเอียดสินค้าเพิ่มเติม",
+            "product_updates": "การเพิ่ม/ลด/แก้ไขสินค้า",
+            "faq": "คำถาม/คำตอบที่ลูกค้าถามบ่อย",
+            "promotion": "โปรโมชั่น",
+            "about_business": "ข้อมูลเกี่ยวกับธุรกิจ (ขายอะไร เปิดมานานแค่ไหน)",
+            "payment_extra": "ช่องทางรับเงินเพิ่มเติม เช่น QR หรือเลขบัญชี",
+            "opening_hours": "เวลาเปิด-ปิดร้าน",
+            "has_storefront": "มีหน้าร้านหรือไม่",
+            "images": "รูปภาพสินค้า/ร้าน (ถ้ามี)",
+        }
+
+        field_label = field_descriptions.get(target_field, target_field)
+        extra_instruction = ""
+        if target_field == "has_storefront":
+            extra_instruction = "ควรถามให้ผู้ใช้แชร์โลเคชันร้าน หรือพิมพ์ที่อยู่สั้นๆ ถ้าไม่มีให้พิมพ์ว่า ไม่มี"
+        if target_field == "images":
+            extra_instruction = "ควรถามให้ผู้ใช้ส่งรูปภาพ และบอกว่า ถ้าไม่พร้อมให้พิมพ์ ข้าม"
+        if target_field == "first_product_images":
+            extra_instruction = "ควรถามให้ผู้ใช้ส่งรูปสินค้า และบอกว่า ถ้าไม่พร้อมให้พิมพ์ ข้าม"
+        collected_text = json.dumps(collected or {}, ensure_ascii=False)
+        last_text = last_user_message or ""
+
+        prompt = f"""
+คุณคือผู้ช่วยเก็บข้อมูลสำหรับร้านค้าใน LINE OA
+โซน: {zone}
+ข้อมูลที่ต้องการ: {field_label}
+คำแนะนำเพิ่มเติม: {extra_instruction}
+
+ข้อมูลที่มีแล้ว:
+{collected_text}
+
+ข้อความล่าสุดจากผู้ใช้:
+{last_text}
+
+สร้างคำถามภาษาไทยที่เป็นธรรมชาติ ชัดเจน และถามเพียง 1 อย่างเท่านั้น
+- ถ้าเป็นโซน 2 ให้บอกได้ว่า "ถ้าไม่สะดวกพิมพ์ ข้าม ได้"
+- ห้ามถามหลายข้อในประโยคเดียว
+- ห้ามอธิบายยาว
+
+ตอบเป็นข้อความคำถามอย่างเดียว ไม่ต้องใส่อื่นๆ:
+"""
+        try:
+            response = self.model.generate_content(prompt)
+            question = (response.text or "").strip()
+            if not question:
+                return ""
+            return question
+        except Exception as e:
+            log_with_context(
+                logger,
+                "error",
+                f"Failed to generate onboarding question: {str(e)}",
+                error=str(e)
+            )
+            return ""
 
 
 # Global AI handler instance
